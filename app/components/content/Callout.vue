@@ -27,11 +27,12 @@ const currentIcon = computed(() => {
   <aside class="flex flex-col callout my-4 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 p-4 text-sm">
     <div class="flex items-center gap-2 font-semibold text-neutral-900 dark:text-neutral-100 mb-2">
       <UIcon :name="currentIcon" class="w-4 h-4 shrink-0" />
-      <span>{{ title }}</span>
+      <span class="min-w-0">
+        <slot name="title">{{ title }}</slot>
+      </span>
     </div>
-    
-    <!-- Corpo del callout con classe dedicata per rimuovere il primo paragrafo spazzatura se ripete il titolo -->
-    <div class="text-neutral-700 dark:text-neutral-300 space-y-2 prose dark:prose-invert max-w-none">
+
+    <div class="text-neutral-700 dark:text-neutral-300 space-y-2 prose dark:prose-invert max-w-none overflow-x-auto">
       <slot />
     </div>
   </aside>

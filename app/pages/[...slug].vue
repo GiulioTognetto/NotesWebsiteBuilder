@@ -42,8 +42,68 @@ const { data: page, pending } = useLazyAsyncData(`content-${cleanPath.value}`, a
   return null
 })
 
+const extractTextFromNode = (node: any): string => {
+  if (typeof node === 'string') return node
+  if (Array.isArray(node)) return node.slice(2).map(extractTextFromNode).join('')
+  if (typeof node?.value === 'string') return node.value
+  if (Array.isArray(node?.children)) return node.children.map(extractTextFromNode).join('')
+  return ''
+}
+
+const isLeadingH1 = (node: any): boolean => {
+  if (Array.isArray(node)) return node[0] === 'h1'
+  return node?.type === 'element' && (node.tag === 'h1' || node.tagName === 'h1')
+}
+
+const isEmptyNode = (node: any): boolean => {
+  if (typeof node === 'string') return node.trim() === ''
+  return node?.type === 'text' && (!node.value || node.value.trim() === '')
+}
+
+const leadingH1Info = computed(() => {
+  const body = (page.value as any)?.body
+  if (!body) return { index: -1, text: '', key: null as 'value' | 'children' | null }
+
+  const key = Array.isArray(body.value) ? 'value' : Array.isArray(body.children) ? 'children' : null
+  if (!key) return { index: -1, text: '', key: null }
+
+  const nodes = body[key] as any[]
+  const index = nodes.findIndex((node) => !isEmptyNode(node))
+  if (index === -1 || !isLeadingH1(nodes[index])) {
+    return { index: -1, text: '', key }
+  }
+
+  return {
+    index,
+    text: extractTextFromNode(nodes[index]).trim(),
+    key,
+  }
+})
+
+const displayTitle = computed(() => {
+  return page.value?.title || leadingH1Info.value.text || (isHome.value ? 'Index' : 'Senza titolo')
+})
+
+// Rimuove l'eventuale H1 iniziale dal corpo Markdown per evitare la duplicazione con l'header della pagina
+const renderedPage = computed(() => {
+  const current = page.value as any
+  if (!current) return null
+
+  const { index, key } = leadingH1Info.value
+  if (index === -1 || !key || !displayTitle.value) return current
+
+  const nodes = current.body[key] as any[]
+  return {
+    ...current,
+    body: {
+      ...current.body,
+      [key]: nodes.filter((_, i) => i !== index),
+    },
+  }
+})
+
 useHead({
-  title: computed(() => page.value?.title ? `${page.value.title} · Appunti` : 'Appunti'),
+  title: computed(() => page.value ? `${displayTitle.value} · Appunti` : 'Appunti'),
   meta: [
     {
       name: 'description',
@@ -121,7 +181,7 @@ useHead({
         </div>
 
         <h1 class="text-3xl sm:text-4xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100">
-          {{ page.title || (isHome ? 'Index' : 'Senza titolo') }}
+          {{ displayTitle }}
         </h1>
 
         <div v-if="(page as any)?.date || (page as any)?.tags" class="flex flex-wrap items-center gap-2 pt-2 text-xs text-neutral-500 dark:text-neutral-400">
@@ -146,7 +206,7 @@ useHead({
 
       <!-- Corpo del Contenuto protetto per evitare mismatch del renderer Markdown -->
       <ClientOnly>
-        <ContentRenderer :value="page" class="notion-prose" />
+        <ContentRenderer v-if="renderedPage" :value="renderedPage" class="notion-prose" />
         <template #fallback>
           <div class="py-6 space-y-6 animate-pulse">
             <!-- Intestazione (Icona + Titolo + Data/Tag) -->

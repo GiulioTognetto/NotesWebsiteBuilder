@@ -1,49 +1,146 @@
 <!-- app/components/content/ProseBlockquote.vue -->
 <script setup lang="ts">
-import { useSlots, computed, h } from 'vue'
+import { useSlots, computed, h, Text } from 'vue'
 
 const slots = useSlots()
+
+function getVNodeText(node: any): string | null {
+  if (typeof node === 'string') return node
+  if (node && node.type === Text && typeof node.children === 'string') return node.children
+  return null
+}
+
+function isWhitespaceVNode(node: any): boolean {
+  const txt = getVNodeText(node)
+  return txt !== null && txt.trim() === ''
+}
+
+function getInlineVNodes(node: any): any[] {
+  if (!node) return []
+  if (typeof node === 'string') return [node]
+  if (typeof node.children === 'string') return [node.children]
+  if (Array.isArray(node.children)) return node.children
+  if (typeof node.children?.default === 'function') return node.children.default()
+  return []
+}
+
+function getSpanMarkerText(node: any): string | null {
+  if (!node || node.type !== 'span') return null
+  if (typeof node.children === 'string') return node.children
+  if (Array.isArray(node.children)) {
+    const parts = node.children.map(getVNodeText)
+    return parts.every((p) => p !== null) ? parts.join('') : null
+  }
+  if (typeof node.children?.default === 'function') {
+    const children = node.children.default()
+    const parts = children.map(getVNodeText)
+    return parts.every((p: string | null) => p !== null) ? parts.join('') : null
+  }
+  return null
+}
+
+function extractCalloutHeader(inlineNodes: any[]): { type: string; remaining: any[] } | null {
+  const firstNonEmptyIdx = inlineNodes.findIndex((node) => !isWhitespaceVNode(node))
+  if (firstNonEmptyIdx === -1) return null
+
+  const first = inlineNodes[firstNonEmptyIdx]
+  const rest = inlineNodes.slice(firstNonEmptyIdx + 1)
+
+  // Caso 1: @nuxtjs/mdc trasforma `[!note]` in `<span>!note</span>`
+  const spanText = getSpanMarkerText(first)?.trim()
+  if (spanText) {
+    const spanMatch = spanText.match(/^!([a-zA-Z0-9_-]+)$/)
+    if (spanMatch) {
+      const type = (spanMatch[1] || 'note').toLowerCase()
+      const remaining = [...rest]
+      if (remaining.length > 0) {
+        const nextText = getVNodeText(remaining[0])
+        if (nextText !== null) {
+          remaining[0] = nextText.replace(/^[+-]?[ \t]*/, '')
+        }
+      }
+      return { type, remaining }
+    }
+  }
+
+  // Caso 2: testo semplice `[!note]` o `!note`
+  const rawText = getVNodeText(first)
+  if (rawText !== null) {
+    const trimmedStart = rawText.trimStart()
+    const textMatch = trimmedStart.match(/^\[?!([a-zA-Z0-9_-]+)\]?([+-]?)[ \t]*/)
+    if (textMatch) {
+      const type = (textMatch[1] || 'note').toLowerCase()
+      const afterPrefix = trimmedStart.slice(textMatch[0].length)
+      return { type, remaining: [afterPrefix, ...rest] }
+    }
+  }
+
+  return null
+}
+
+function createFirstParagraph(firstNode: any, bodyNodes: any[]) {
+  if (typeof firstNode.type === 'string') {
+    return h(firstNode.type, firstNode.props, bodyNodes)
+  }
+  return h(firstNode.type, firstNode.props, { default: () => bodyNodes })
+}
 
 const calloutData = computed(() => {
   const defaultSlot = slots.default?.()
   if (!defaultSlot || defaultSlot.length === 0) return null
 
-  const firstNode = defaultSlot[0]
-  let text = ''
+  const firstIndex = defaultSlot.findIndex((node) => !isWhitespaceVNode(node))
+  if (firstIndex === -1) return null
 
-  function extractText(node: any): string {
-    if (!node) return ''
-    if (typeof node.children === 'string') return node.children
-    if (Array.isArray(node.children)) return node.children.map(extractText).join('')
-    if (node.children?.default) return node.children.default().map(extractText).join('')
-    return ''
+  const firstNode = defaultSlot[firstIndex]
+  const inlineNodes = getInlineVNodes(firstNode)
+  if (inlineNodes.length === 0) return null
+
+  const extracted = extractCalloutHeader(inlineNodes)
+  if (!extracted) return null
+
+  const { type, remaining } = extracted
+
+  // Suddividiamo i VNode inline alla prima interruzione di riga per preservare KaTeX, grassetto, link, ecc.
+  const headerNodes: any[] = []
+  const bodyNodes: any[] = []
+  let foundNewline = false
+
+  for (const node of remaining) {
+    if (foundNewline) {
+      bodyNodes.push(node)
+      continue
+    }
+
+    const txt = getVNodeText(node)
+    if (txt !== null) {
+      const nlMatch = txt.match(/\r?\n/)
+      if (nlMatch && nlMatch.index !== undefined) {
+        const before = txt.slice(0, nlMatch.index)
+        const after = txt.slice(nlMatch.index + nlMatch[0].length)
+        if (before) headerNodes.push(before)
+        if (after) bodyNodes.push(after)
+        foundNewline = true
+        continue
+      }
+    }
+
+    headerNodes.push(node)
   }
 
-  text = extractText(firstNode)
-  const lines = text.split(/\r?\n/)
-  const firstLine = lines[0]?.trim() || ''
-
-  const match = firstLine.match(/^\[?!([a-zA-Z0-9_-]+)\]?([+-]?)(?:[ \t]+([^\r\n]+))?/)
-  if (!match) return null
-
-  const type = (match[1] || 'note').toLowerCase()
-  const customTitle = (match[3] || '').trim()
-  const title = customTitle || (type.charAt(0).toUpperCase() + type.slice(1))
-
-  // Ricostruiamo i nodi figli puliti: rimuoviamo la prima riga dal primo nodo se contiene il testo della dichiarazione
-  // e lasciamo intatto tutto il resto (altri paragrafi, liste, formule, ecc.)
-  const remainingContentLines = lines.slice(1)
-  const restOfSlots = defaultSlot.slice(1)
-
-  // Se c'è del testo residuo dopo il \n nel primo nodo, creiamo un nodo testuale/paragrafo ripulito
-  let cleanedFirstNode = null
-  if (remainingContentLines.length > 0 && firstNode) {
-    const cleanedText = remainingContentLines.join('\n')
-    // Cloniamo il primo nodo ma aggiorniamo il suo testo interno senza la prima riga
-    cleanedFirstNode = h(firstNode.type as any, firstNode.props, cleanedText)
+  // Rimuove un eventuale <br> finale dal titolo prima del newline
+  if (foundNewline && headerNodes.length > 0 && headerNodes[headerNodes.length - 1]?.type === 'br') {
+    headerNodes.pop()
   }
 
-  // Il contenuto finale dello slot per il callout sarà la prima riga ripulita + tutti i nodi successivi
+  const defaultTitle = type.charAt(0).toUpperCase() + type.slice(1)
+  const hasCustomTitle = headerNodes.some((node) => !isWhitespaceVNode(node))
+  const hasBodyInFirstNode = bodyNodes.some((node) => !isWhitespaceVNode(node))
+  const restOfSlots = defaultSlot.slice(firstIndex + 1)
+
+  const cleanedFirstNode = hasBodyInFirstNode ? createFirstParagraph(firstNode, bodyNodes) : null
+
+  const renderTitle = () => (hasCustomTitle ? headerNodes : [defaultTitle])
   const renderCleanedContent = () => {
     const nodes = []
     if (cleanedFirstNode) nodes.push(cleanedFirstNode)
@@ -51,12 +148,15 @@ const calloutData = computed(() => {
     return nodes
   }
 
-  return { type, title, renderCleanedContent }
+  return { type, defaultTitle, renderTitle, renderCleanedContent }
 })
 </script>
 
 <template>
-  <Callout v-if="calloutData" :type="calloutData.type" :title="calloutData.title">
+  <Callout v-if="calloutData" :type="calloutData.type" :title="calloutData.defaultTitle">
+    <template #title>
+      <component :is="calloutData.renderTitle" />
+    </template>
     <component :is="calloutData.renderCleanedContent" />
   </Callout>
 
